@@ -1,0 +1,20 @@
+node_modules/
+# Never commit keys or env files. Testnet secrets live in ~/.config/claimrail-testnet/
+.env
+.env.*
+*.secret
+*secret*.json
+keys.json
+.claimrail/
+.DS_Store
+*.log
+
+
+
+
+
+
+
+
+
+

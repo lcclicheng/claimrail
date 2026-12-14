@@ -1,0 +1,17 @@
+{
+  "name": "claimrail",
+  "version": "0.1.0",
+  "description": "Agent-to-agent milestone payments on Stellar using native Claimable Balances (testnet MVP)",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test",
+    "cli": "node src/cli.js",
+    "demo": "node src/cli.js demo",
+    "serve": "node src/serve.js"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "^17.5.0"
+  }
+}

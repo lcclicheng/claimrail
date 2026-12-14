@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClaimRail — agent milestone payments on Stellar</title>
+<style>
+  :root{--bg:#0b1020;--card:#141b33;--line:#26305a;--ink:#e8ecff;--dim:#9aa6d8;--acc:#7c5cff;--ok:#2ee6a8;--warn:#ffc24b;--bad:#ff6b7a}
+  *{box-sizing:border-box} body{margin:0;background:radial-gradient(1000px 500px at 80% -10%,#2a1e63,transparent),var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  main{max-width:880px;margin:0 auto;padding:40px 20px 70px}
+  h1{font-size:42px;margin:0;letter-spacing:-.02em} h1 span{color:var(--acc)}
+  .tag{color:var(--dim);font-size:18px;margin:8px 0 6px}
+  .pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 12px;font-size:13px;color:var(--dim)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px;margin:22px 0}
+  label{display:block;font-size:13px;color:var(--dim);margin:14px 0 5px;text-transform:uppercase;letter-spacing:.06em}
+  input{width:100%;background:#0d1330;border:1px solid var(--line);border-radius:10px;color:var(--ink);padding:11px 13px;font:14px ui-monospace,monospace}
+  button{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:11px 22px;font-size:15px;font-weight:600;cursor:pointer;margin-top:16px}
+  button:hover{filter:brightness(1.15)} button.ghost{background:transparent;border:1px solid var(--line);color:var(--ink)}
+  .mono{font-family:ui-monospace,monospace;font-size:13px;word-break:break-all}
+  .dim{color:var(--dim)} .ok{color:var(--ok)} .warn{color:var(--warn)} .bad{color:var(--bad)}
+  .amount{font-size:34px;font-weight:700}
+  .row{display:flex;gap:14px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+  a{color:#a78bfa} code{background:#0d1330;border:1px solid var(--line);border-radius:8px;padding:2px 7px;font-size:13px}
+  pre{background:#0d1330;border:1px solid var(--line);border-radius:10px;padding:13px;overflow:auto;font-size:13px}
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+  .step{background:#0d1330;border:1px solid var(--line);border-radius:12px;padding:16px}
+  .step b{color:var(--acc)}
+</style>
+</head>
+<body>
+<main>
+  <span class="pill">Stellar testnet · native Claimable Balances · no Soroban needed</span>
+  <h1>Claim<span>Rail</span></h1>
+  <p class="tag">Agent-to-agent milestone payments: a payer locks XLM on-chain, the recipient
+  agent claims it inside its window, and the payer automatically gets a reclaim path after expiry.
+  The escrow rules are enforced by Stellar itself — not by a server you have to trust.</p>
+
+  <div class="steps">
+    <div class="step"><b>1 · Lock</b><br>Payer creates a claimable balance with two predicate-guarded claimants.</div>
+    <div class="step"><b>2 · Share</b><br>Recipient gets a claim link carrying the balance ID — nothing secret in it.</div>
+    <div class="step"><b>3 · Claim / reclaim</b><br>Recipient claims in <code>[unlock, expiry)</code>; after expiry only the payer can reclaim.</div>
+  </div>
+
+  <section class="card">
+    <h2 style="margin-top:0">Verify a milestone</h2>
+    <p class="dim">Reads live state from Horizon testnet. This page never asks for or handles secret keys —
+    signing happens in the CLI (<code>node src/cli.js claim &lt;id&gt;</code>), exactly how an agent would do it.</p>
+    <label for="balance">Claimable balance ID</label>
+    <input id="balance" placeholder="64-hex balance id from a claim link">
+    <label for="account">…or list everything claimable by an account (G…)</label>
+    <input id="account" placeholder="G...">
+    <div class="row">
+      <div><button id="check">Check on Horizon</button>
+      <button id="list" class="ghost">List account balances</button></div>
+      <span id="status" class="dim"></span>
+    </div>
+    <div id="out"></div>
+  </section>
+
+  <section class="card">
+    <h2 style="margin-top:0">How the predicates work</h2>
+    <pre>recipient: AND( NOT(before unlock), before expiry )   → claim window [unlock, expiry)
+payer:     NOT(before expiry)                          → reclaim from expiry onwards</pre>
+    <p class="dim">If the recipient agent never shows up, funds are never stranded: after expiry the
+    recipient window is closed and only the payer's reclaim predicate can pass. Before unlock, nobody can take the funds.</p>
+  </section>
+  <p class="dim">Testnet only. Proof transactions and run instructions are in the repo README / PROOF.md.</p>
+</main>
+<script>
+const HORIZON = 'https://horizon-testnet.stellar.org';
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function describe(pred) {
+  if (!pred) return 'unknown';
+  if (pred.unconditional) return 'any time (unconditional)';
+  if (pred.abs_before) return 'before ' + pred.abs_before;
+  if (pred.rel_before !== undefined) return 'within ' + pred.rel_before + 's of creation';
+  if (pred.and) return pred.and.map(describe).join(' AND ');
+  if (pred.or) return pred.or.map(describe).join(' OR ');
+  if (pred.not) return pred.not.abs_before ? 'at or after ' + pred.not.abs_before : 'NOT (' + describe(pred.not) + ')';
+  return JSON.stringify(pred);
+}
+function evaluate(pred, nowSec) {
+  if (!pred) return null;
+  if (pred.unconditional) return true;
+  if (pred.abs_before) return nowSec < Date.parse(pred.abs_before) / 1000;
+  if (pred.rel_before !== undefined) return null;
+  if (pred.and) { const r = pred.and.map(p => evaluate(p, nowSec)); return r.includes(false) ? false : r.includes(null) ? null : true; }
+  if (pred.or) { const r = pred.or.map(p => evaluate(p, nowSec)); return r.includes(true) ? true : r.includes(null) ? null : false; }
+  if (pred.not) { const r = evaluate(pred.not, nowSec); return r === null ? null : !r; }
+  return null;
+}
+function renderBalance(b) {
+  const now = Math.floor(Date.now() / 1000);
+  const claimants = (b.claimants || []).map((c) => {
+    const can = evaluate(c.predicate, now);
+    const badge = can === true ? '<span class="ok">● claimable now</span>'
+      : can === false ? '<span class="warn">○ not yet / window closed</span>' : '<span class="dim">? unknown</span>';
+    return `<p>${badge}<br><span class="mono">${esc(c.destination)}</span><br>
+      <span class="dim">${esc(describe(c.predicate))}</span></p>`;
+  }).join('');
+  const link = location.origin + location.pathname + '?balance=' + b.id + '&network=testnet';
+  return `<div class="card" style="margin:16px 0 0">
+    <div class="row"><span class="amount">${esc(b.amount)} ${b.asset === 'native' ? 'XLM' : esc(b.asset)}</span>
+    <a href="${HORIZON}/claimable_balances/${esc(b.id)}" target="_blank" rel="noopener">Horizon record ↗</a></div>
+    <p class="mono dim">balance ${esc(b.id)}<br>sponsor ${esc(b.sponsor || '-')}</p>
+    ${claimants}
+    <p class="dim">Shareable claim link:</p><pre>${esc(link)}</pre>
+    <p class="dim">Recipient agent claims with:</p><pre>node src/cli.js claim ${esc(b.id)}</pre>
+  </div>`;
+}
+async function getJson(url) {
+  const res = await fetch(url);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('Horizon ' + res.status);
+  return res.json();
+}
+async function check() {
+  const id = $('balance').value.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(id)) { $('out').innerHTML = '<p class="bad">Enter a 64-hex balance ID.</p>'; return; }
+  $('status').textContent = 'querying Horizon…';
+  try {
+    const b = await getJson(`${HORIZON}/claimable_balances/${id}`);
+    $('out').innerHTML = b ? renderBalance(b)
+      : '<p class="warn">Not found on testnet — already claimed/reclaimed, or never existed.</p>';
+  } catch (e) { $('out').innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
+  $('status').textContent = '';
+}
+async function list() {
+  const acct = $('account').value.trim();
+  if (!/^G[A-Z2-7]{55}$/.test(acct)) { $('out').innerHTML = '<p class="bad">Enter a Stellar public key (G…).</p>'; return; }
+  $('status').textContent = 'querying Horizon…';
+  try {
+    const page = await getJson(`${HORIZON}/claimable_balances?claimant=${acct}&limit=50&order=desc`);
+    const records = page?._embedded?.records || [];
+    $('out').innerHTML = records.length ? records.map(renderBalance).join('')
+      : '<p class="dim">No claimable balances for this account right now.</p>';
+  } catch (e) { $('out').innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
+  $('status').textContent = '';
+}
+$('check').onclick = check;
+$('list').onclick = list;
+// Claim links land here pre-filled: ?balance=<id>&claimant=<G...>&network=testnet
+const q = new URLSearchParams(location.search);
+if (q.get('balance')) { $('balance').value = q.get('balance'); check(); }
+if (q.get('claimant')) $('account').value = q.get('claimant');
+</script>
+</body>
+</html>
